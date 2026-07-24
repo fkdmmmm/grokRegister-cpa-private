@@ -132,6 +132,50 @@ class RuntimeRegressionTests(unittest.TestCase):
         append_pending.assert_called_once()
         self.assertEqual(append_pending.call_args.args, ("a@example.com", "sso-token"))
 
+    def test_dry_run_creates_mailbox_and_opens_page_without_registration(self):
+        gui = object.__new__(app.GrokRegisterGUI)
+        gui.is_running = True
+        gui.stop_requested = False
+        logs = []
+        gui.log = logs.append
+        page = MagicMock()
+        page.url = "https://accounts.x.ai/sign-up?redirect=grok-com"
+
+        with patch.object(app, "get_email_and_token", return_value=("test@example.com", "address-jwt")), \
+                patch.object(app, "start_browser", return_value=(MagicMock(), page)) as start, \
+                patch.object(app, "stop_browser") as stop, \
+                patch.object(app, "_active_browser", return_value=None), \
+                patch.object(app, "open_signup_page", side_effect=AssertionError("must not enter signup flow")), \
+                patch.object(app, "fill_email_and_submit", side_effect=AssertionError("must not fill email")), \
+                patch.object(app, "fill_code_and_submit", side_effect=AssertionError("must not poll code")), \
+                patch.object(app, "fill_profile_and_submit", side_effect=AssertionError("must not fill profile")), \
+                patch.object(app, "wait_for_sso_cookie", side_effect=AssertionError("must not request SSO")), \
+                patch.object(app, "add_sso_to_cpa", side_effect=AssertionError("must not write CPA auth")):
+            gui.run_dry_run()
+
+        start.assert_called_once()
+        page.get.assert_called_once_with(app.SIGNUP_URL)
+        page.wait.doc_loaded.assert_called_once()
+        stop.assert_called_once()
+        self.assertTrue(any("未提交注册表单" in line for line in logs))
+        self.assertFalse(any("address-jwt" in line for line in logs))
+
+    def test_dry_run_closes_browser_after_navigation_error(self):
+        gui = object.__new__(app.GrokRegisterGUI)
+        gui.is_running = True
+        gui.stop_requested = False
+        gui.log = lambda message: None
+        page = MagicMock()
+        page.get.side_effect = RuntimeError("navigation failed")
+
+        with patch.object(app, "get_email_and_token", return_value=("test@example.com", "address-jwt")), \
+                patch.object(app, "start_browser", return_value=(MagicMock(), page)), \
+                patch.object(app, "stop_browser") as stop, \
+                patch.object(app, "_active_browser", return_value=None):
+            gui.run_dry_run()
+
+        stop.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

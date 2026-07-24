@@ -160,6 +160,7 @@ DEFAULT_CONFIG = {
     "proxy": "http://127.0.0.1:7890",
     "enable_nsfw": True,
     "close_browser_on_stop": False,
+    "dry_run": False,
     "log_level": "info",
     "register_count": 1,
     "register_workers": 1,
@@ -2020,6 +2021,13 @@ class GrokRegisterGUI:
             variable=self.close_browser_on_stop_var,
         )
         self.close_browser_on_stop_check.pack(side=tk.LEFT, padx=(2, 8))
+        self.dry_run_var = tk.BooleanVar(value=bool(config.get("dry_run", False)))
+        self.dry_run_check = tk_checkbutton(
+            btn_frame,
+            text="安全测试（仅邮箱 + 浏览器）",
+            variable=self.dry_run_var,
+        )
+        self.dry_run_check.pack(side=tk.LEFT, padx=(2, 8))
         self.check_btn = tk_button(btn_frame, text="连通性检查", command=self.run_connectivity_check)
         self.check_btn.pack(side=tk.LEFT, padx=5)
         self.sso_convert_btn = tk_button(
@@ -2342,6 +2350,7 @@ class GrokRegisterGUI:
         config["email_provider"] = self.email_provider_var.get().strip() or "cloudflare"
         config["enable_nsfw"] = bool(self.nsfw_var.get())
         config["close_browser_on_stop"] = bool(self.close_browser_on_stop_var.get())
+        config["dry_run"] = bool(self.dry_run_var.get())
         config["log_level"] = (self.log_level_var.get().strip() or "info").lower()
         config["proxy"] = self.proxy_var.get().strip()
         config["duckmail_api_key"] = self.api_key_var.get().strip()
@@ -2392,7 +2401,12 @@ class GrokRegisterGUI:
             if missing:
                 self.log(f"[!] CloudMail 模式缺少配置: {', '.join(missing)}")
                 return
-        if config.get("cpa_auto_add") and not config.get("cpa_auth_dir") and not config.get("cpa_remote_url"):
+        if (
+            not config["dry_run"]
+            and config.get("cpa_auto_add")
+            and not config.get("cpa_auth_dir")
+            and not config.get("cpa_remote_url")
+        ):
             self.log("[!] 已开启 SSO→auth，但未配置 auth 目录或远程地址")
             return
         try:
@@ -2405,6 +2419,11 @@ class GrokRegisterGUI:
         except Exception:
             workers = 1
         workers = max(1, min(workers, 8, count))
+        if config["dry_run"]:
+            count = 1
+            workers = 1
+            self.count_var.set("1")
+            self.workers_var.set("1")
         config["register_count"] = count
         config["register_workers"] = workers
         save_config()
@@ -2413,10 +2432,13 @@ class GrokRegisterGUI:
         self.fail_count = 0
         self.fail_stats = empty_fail_stats()
         self.results = []
-        now = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.accounts_output_file = os.path.join(
-            os.path.dirname(__file__), f"accounts_{now}.txt"
-        )
+        if config["dry_run"]:
+            self.accounts_output_file = ""
+        else:
+            now = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            self.accounts_output_file = os.path.join(
+                os.path.dirname(__file__), f"accounts_{now}.txt"
+            )
         self.batch_count = count
         self._batch_started_at = time.time()
         self.progress_var.set(0)
@@ -2434,13 +2456,17 @@ class GrokRegisterGUI:
                 self.log("[!] 连通性检查存在失败项，仍继续注册（可先点「连通性检查」排查）")
         except Exception as exc:
             self.log(f"[!] 连通性检查异常: {exc}")
-        self.log(
-            f"[*] 配置已保存，开始执行。目标数量: {count} | 并发: {workers}"
-        )
+        if config["dry_run"]:
+            self.log("[*] 安全测试已启用：仅创建测试邮箱、启动浏览器并打开目标页，随后强制清理")
+        else:
+            self.log(
+                f"[*] 配置已保存，开始执行。目标数量: {count} | 并发: {workers}"
+            )
         if int(self.workers_var.get() or 1) > count:
             self.log(f"[*] 并发已自动调整为 {workers}（不超过注册数量）")
-        self.log(f"[*] SSO→auth: {'开' if config.get('cpa_auto_add') else '关（仅保存 SSO）'}")
-        self.log(f"[*] 成功账号将实时保存到: {self.accounts_output_file}")
+        if not config["dry_run"]:
+            self.log(f"[*] SSO→auth: {'开' if config.get('cpa_auto_add') else '关（仅保存 SSO）'}")
+            self.log(f"[*] 成功账号将实时保存到: {self.accounts_output_file}")
         threading.Thread(
             target=self._run_registration_entry,
             args=(count, workers),
@@ -2472,7 +2498,9 @@ class GrokRegisterGUI:
         # 并发数不超过任务数，避免空 worker 白开浏览器
         workers = max(1, min(int(workers or 1), 8, int(count or 1)))
         try:
-            if workers <= 1:
+            if config.get("dry_run"):
+                self.run_dry_run()
+            elif workers <= 1:
                 self.run_registration(count, worker_id=0, workers=1)
             else:
                 base, rem = divmod(count, workers)
@@ -2506,6 +2534,46 @@ class GrokRegisterGUI:
                 f"[*] 任务结束。成功 {self.success_count} | 失败 {self.fail_count}"
                 + (f" | {format_fail_stats(self.fail_stats)}" if self.fail_count else "")
             )
+
+    def run_dry_run(self):
+        """Exercise mail creation and browser lifecycle without entering registration."""
+        self.log("[*] 安全测试：创建测试邮箱")
+        try:
+            if self.should_stop():
+                raise RegistrationCancelled()
+            email, address_jwt = get_email_and_token()
+            if not email or not address_jwt:
+                raise Exception("测试邮箱未返回地址或 Address JWT")
+            self.log(f"[*] 安全测试邮箱已创建: {email}")
+            del address_jwt
+
+            if self.should_stop():
+                raise RegistrationCancelled()
+            self.log("[*] 安全测试：启动浏览器")
+            _, page_obj = start_browser(log_callback=self.log)
+            if self.should_stop():
+                raise RegistrationCancelled()
+            self.log("[*] 安全测试：打开目标页面（不填写、不点击、不提交）")
+            page_obj.get(SIGNUP_URL)
+            page_obj.wait.doc_loaded()
+            current_url = str(getattr(page_obj, "url", "") or "")
+            if "x.ai" not in current_url:
+                raise Exception(f"目标页面未打开: {current_url or 'empty'}")
+            self.log(f"[*] 安全测试目标页面已打开: {current_url}")
+            self.log("[+] 安全测试完成，未提交注册表单，未生成 SSO、账号结果或 CPA 凭证")
+        except RegistrationCancelled:
+            self.log("[!] 安全测试被用户停止")
+        except Exception as exc:
+            self.log(f"[-] 安全测试失败: {exc}")
+        finally:
+            try:
+                stop_browser()
+                if _active_browser() is None:
+                    self.log("[*] 安全测试清理完成：浏览器会话已关闭，临时资料目录已请求删除")
+                else:
+                    self.log("[!] 安全测试清理异常：浏览器会话仍存在")
+            except Exception as cleanup_exc:
+                self.log(f"[!] 安全测试清理失败: {cleanup_exc}")
 
     def run_registration(self, count, worker_id=0, workers=1):
         prefix = f"[W{worker_id + 1}] " if workers > 1 else ""

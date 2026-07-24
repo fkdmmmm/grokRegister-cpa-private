@@ -16,6 +16,7 @@
   "proxy": "",
   "enable_nsfw": true,
   "close_browser_on_stop": false,
+  "dry_run": false,
   "log_level": "info",
   "register_count": 1,
   "register_workers": 1,
