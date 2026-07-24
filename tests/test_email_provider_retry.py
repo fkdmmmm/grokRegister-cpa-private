@@ -1,6 +1,6 @@
 import unittest
 
-from email_providers import duckmail, yyds
+from email_providers import cloudflare, duckmail, yyds
 
 
 class DummyResponse:
@@ -69,6 +69,38 @@ class EmailProviderRetryTests(unittest.TestCase):
         )
         self.assertEqual(code, "ABC-123")
         self.assertEqual(detail_calls, 2)
+
+    def test_cloudflare_uses_address_jwt_and_custom_auth_for_list_and_detail(self):
+        calls = []
+
+        def fake_get(url, **kwargs):
+            calls.append((url, kwargs))
+            if url.endswith("/api/mails"):
+                return DummyResponse({
+                    "results": [{"id": "m1", "address": "a@example.com", "subject": "xAI"}],
+                })
+            if url.endswith("/api/mail/m1"):
+                return DummyResponse({"raw": "Your verification code: 123456"})
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        code = cloudflare.wait_for_code(
+            fake_get,
+            "https://mail.example.com",
+            "address-jwt",
+            "a@example.com",
+            messages_path="/api/mails",
+            custom_auth="site-secret",
+            timeout=1,
+            poll_interval=0,
+            raise_if_cancelled=lambda callback: None,
+            sleep_with_cancel=lambda seconds, callback: None,
+        )
+
+        self.assertEqual(code, "123456")
+        self.assertEqual(len(calls), 2)
+        for _, kwargs in calls:
+            self.assertEqual(kwargs["headers"]["Authorization"], "Bearer address-jwt")
+            self.assertEqual(kwargs["headers"]["x-custom-auth"], "site-secret")
 
 
 if __name__ == "__main__":

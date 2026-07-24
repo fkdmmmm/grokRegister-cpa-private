@@ -79,7 +79,7 @@ def create_temp_address(
     path = accounts_path if accounts_path.startswith("/") else f"/{accounts_path}"
     url = f"{api_base.rstrip('/')}{path}"
     if is_admin_create_path(path):
-        payload = {"name": name or generate_username(10), "enablePrefix": True}
+        payload = {"name": name or generate_username(10), "enablePrefix": False}
         if domain:
             payload["domain"] = domain
         if enable_random_subdomain:
@@ -102,7 +102,7 @@ def create_temp_address(
     address = data.get("address")
     jwt = data.get("jwt")
     if not address or not jwt:
-        raise Exception(f"Cloudflare {path} 缺少 address/jwt: {data}")
+        raise Exception(f"Cloudflare {path} 缺少 address/jwt")
     return address, jwt
 
 

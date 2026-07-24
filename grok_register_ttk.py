@@ -83,6 +83,18 @@ _session_log_path = None
 _session_log_lock = threading.Lock()
 
 
+def redact_sensitive_text(value):
+    """Prevent credentials from reaching the UI, console, or session log."""
+    text = str(value or "")
+    key_pattern = (
+        r"(?i)([\"']?(?:authorization|x-admin-auth|x-custom-auth|"
+        r"cloudflare_api_key|cloudflare_custom_auth|jwt|sso|cookie|token)[\"']?"
+        r"\s*[:=]\s*[\"']?)(?:Bearer\s+)?[^\s,;\"'}]+"
+    )
+    text = re.sub(key_pattern, r"\1<redacted>", text)
+    return re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~-]+", "Bearer <redacted>", text)
+
+
 def initialize_session_log(log_dir=None, now=None):
     """为本次程序启动创建一个独立的 UTF-8 日志文件。"""
     global _session_log_path
@@ -114,7 +126,7 @@ def append_session_log(line):
     try:
         with _session_log_lock:
             with open(path, "a", encoding="utf-8", newline="\n") as log_file:
-                log_file.write(f"{line}\n")
+                log_file.write(f"{redact_sensitive_text(line)}\n")
     except OSError:
         # 持久化日志失败不应中断正在进行的注册任务。
         pass
@@ -2093,6 +2105,7 @@ class GrokRegisterGUI:
                 widget.grid_remove()
 
     def log(self, message):
+        message = redact_sensitive_text(message)
         if not should_emit_log(message):
             return
         if self._queue_ui_call(self.log, message):
@@ -2541,15 +2554,6 @@ class GrokRegisterGUI:
                         )
                         wlog(f"[*] 邮箱: {email}")
                         wlog(f"[Debug] 邮箱 token 已获取 (len={len(str(dev_token or ""))})")
-                        try:
-                            with open(
-                                os.path.join(os.path.dirname(__file__), "mail_credentials.txt"),
-                                "a",
-                                encoding="utf-8",
-                            ) as f:
-                                f.write(f"{email}\t{dev_token}\n")
-                        except Exception:
-                            pass
                         wlog("[*] 3. 拉取验证码")
                         try:
                             code = fill_code_and_submit(
@@ -2704,6 +2708,7 @@ class CliStopController:
 
 
 def cli_log(message):
+    message = redact_sensitive_text(message)
     if not should_emit_log(message):
         return
     timestamp = datetime.datetime.now().strftime("%H:%M:%S")
@@ -2940,15 +2945,6 @@ def run_registration_cli(count):
                     )
                     cli_log(f"[*] 邮箱: {email}")
                     cli_log(f"[Debug] 邮箱 token 已获取 (len={len(str(dev_token or ""))})")
-                    try:
-                        with open(
-                            os.path.join(os.path.dirname(__file__), "mail_credentials.txt"),
-                            "a",
-                            encoding="utf-8",
-                        ) as f:
-                            f.write(f"{email}\t{dev_token}\n")
-                    except Exception:
-                        pass
                     cli_log("[*] 3. 拉取验证码")
                     try:
                         code = fill_code_and_submit(

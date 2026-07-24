@@ -50,19 +50,24 @@ def normalize_path(path: str, default_path: str) -> str:
     return raw if raw.startswith("/") else f"/{raw}"
 
 
-def build_auth_headers(auth_mode: str, api_key: str, content_type: bool = False) -> Dict[str, str]:
+def build_auth_headers(
+    auth_mode: str,
+    api_key: str,
+    custom_auth: str = "",
+    content_type: bool = False,
+) -> Dict[str, str]:
     """按调试参数构造 Cloudflare 临时邮箱接口鉴权请求头。"""
     headers = {"Content-Type": "application/json"} if content_type else {}
     key = (api_key or "").strip()
     mode = (auth_mode or "none").strip().lower()
-    if not key:
-        return headers
-    if mode == "x-admin-auth":
+    if key and mode == "x-admin-auth":
         headers["x-admin-auth"] = key
-    elif mode == "x-api-key":
+    elif key and mode == "x-api-key":
         headers["X-API-Key"] = key
-    elif mode == "bearer":
+    elif key and mode == "bearer":
         headers["Authorization"] = f"Bearer {key}"
+    if custom_auth.strip():
+        headers["x-custom-auth"] = custom_auth.strip()
     return headers
 
 
@@ -73,6 +78,7 @@ def create_address(
     create_path: str = "/api/new_address",
     domain: str = "",
     name: str = "",
+    custom_auth: str = "",
 ) -> Tuple[str, str]:
     """创建 Cloudflare 临时邮箱地址，支持匿名 API 和 admin API。"""
     path = normalize_path(create_path, "/api/new_address")
@@ -80,11 +86,11 @@ def create_address(
     if is_admin_create:
         payload: Dict[str, Any] = {
             "name": name.strip() if name.strip() else generate_username(),
-            "enablePrefix": True,
+            "enablePrefix": False,
         }
         if domain.strip():
             payload["domain"] = domain.strip()
-        headers = build_auth_headers(auth_mode, api_key, content_type=True)
+        headers = build_auth_headers(auth_mode, api_key, custom_auth, content_type=True)
     else:
         payload = {}
         if domain.strip():
@@ -103,15 +109,20 @@ def create_address(
     address = str(data.get("address", "")).strip()
     jwt = str(data.get("jwt", "")).strip()
     if not address or not jwt:
-        raise RuntimeError(f"{path} 缺少 address/jwt: {data}")
+        raise RuntimeError(f"{path} 缺少 address/jwt")
     return address, jwt
 
 
-def fetch_box(api_base: str, jwt: str, path: str, params: Dict[str, Any]) -> List[Dict[str, Any]]:
+def fetch_box(
+    api_base: str, jwt: str, path: str, params: Dict[str, Any], custom_auth: str = ""
+) -> List[Dict[str, Any]]:
+    headers = {"Authorization": f"Bearer {jwt}"}
+    if custom_auth.strip():
+        headers["x-custom-auth"] = custom_auth.strip()
     resp = requests.get(
         f"{api_base.rstrip('/')}{path}",
         params=params,
-        headers={"Authorization": f"Bearer {jwt}"},
+        headers=headers,
         timeout=20,
     )
     if resp.status_code >= 400:
@@ -128,7 +139,9 @@ def fetch_box(api_base: str, jwt: str, path: str, params: Dict[str, Any]) -> Lis
     return []
 
 
-def probe_all_boxes(api_base: str, jwt: str) -> List[Tuple[str, List[Dict[str, Any]]]]:
+def probe_all_boxes(
+    api_base: str, jwt: str, custom_auth: str = ""
+) -> List[Tuple[str, List[Dict[str, Any]]]]:
     probes = [
         ("/api/mails", {"limit": 20, "offset": 0}),
         ("/api/sendbox", {"limit": 20, "offset": 0}),
@@ -139,18 +152,21 @@ def probe_all_boxes(api_base: str, jwt: str) -> List[Tuple[str, List[Dict[str, A
     ]
     out: List[Tuple[str, List[Dict[str, Any]]]] = []
     for path, params in probes:
-        mails = fetch_box(api_base, jwt, path, params)
+        mails = fetch_box(api_base, jwt, path, params, custom_auth)
         out.append((f"{path}?{params}", mails))
     return out
 
 
-def get_detail(api_base: str, jwt: str, mail_id: Any) -> Dict[str, Any]:
+def get_detail(api_base: str, jwt: str, mail_id: Any, custom_auth: str = "") -> Dict[str, Any]:
+    headers = {"Authorization": f"Bearer {jwt}"}
+    if custom_auth.strip():
+        headers["x-custom-auth"] = custom_auth.strip()
     for url in [
         f"{api_base.rstrip('/')}/api/mail/{mail_id}",
         f"{api_base.rstrip('/')}/api/mails/{mail_id}",
     ]:
         try:
-            resp = requests.get(url, headers={"Authorization": f"Bearer {jwt}"}, timeout=20)
+            resp = requests.get(url, headers=headers, timeout=20)
             if resp.status_code >= 400:
                 continue
             data, _ = json_or_text(resp)
@@ -186,6 +202,7 @@ def main():
     ap.add_argument("--credential", default="")
     ap.add_argument("--auth-mode", default="none", choices=["none", "bearer", "x-api-key", "x-admin-auth"])
     ap.add_argument("--api-key", default="")
+    ap.add_argument("--custom-auth", default="")
     ap.add_argument("--create-path", default="/api/new_address")
     ap.add_argument("--domain", default="")
     ap.add_argument("--name", default="")
@@ -203,16 +220,17 @@ def main():
             create_path=args.create_path,
             domain=args.domain,
             name=args.name,
+            custom_auth=args.custom_auth,
         )
         print(f"[NEW] address={address}")
-        print(f"[NEW] credential(jwt)={credential}")
+        print(f"[NEW] credential(jwt)=<redacted length={len(credential)}>")
     else:
         print(f"[USE] address={address or '(unknown, from credential)'}")
 
     deadline = time.time() + max(args.timeout, 1)
     seen_ids = set()
     while time.time() < deadline:
-        boxes = probe_all_boxes(args.api_base, credential)
+        boxes = probe_all_boxes(args.api_base, credential, args.custom_auth)
         total = 0
         for name, mails in boxes:
             if mails:
@@ -223,7 +241,7 @@ def main():
                 if not mail_id or mail_id in seen_ids:
                     continue
                 seen_ids.add(mail_id)
-                detail = get_detail(args.api_base, credential, mail_id)
+                detail = get_detail(args.api_base, credential, mail_id, args.custom_auth)
                 subj, text = flatten_mail_text(m, detail)
                 code = extract_code(text, subj)
                 print(f"[MAIL] id={mail_id} subject={subj!r} code={code!r}")

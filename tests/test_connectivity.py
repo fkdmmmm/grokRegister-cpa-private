@@ -62,6 +62,35 @@ class ConnectivityTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("401", detail)
 
+    def test_email_cloudflare_admin_uses_read_only_health_probe(self):
+        calls = []
+
+        def fake_get(url, **kwargs):
+            calls.append((url, kwargs))
+            return DummyResp(404 if url.endswith("/health_check") else 200)
+
+        _, ok, detail = connectivity.check_email_api(
+            "cloudflare",
+            {
+                "cloudflare_api_base": "https://mail.example.com",
+                "cloudflare_api_key": "admin-secret",
+                "cloudflare_auth_mode": "x-admin-auth",
+                "cloudflare_custom_auth": "site-secret",
+                "cloudflare_path_accounts": "/admin/new_address",
+            },
+            fake_get,
+            lambda *a, **k: DummyResp(),
+        )
+
+        self.assertTrue(ok)
+        self.assertIn("/open_api/settings", detail)
+        self.assertEqual([url for url, _ in calls], [
+            "https://mail.example.com/health_check",
+            "https://mail.example.com/open_api/settings",
+        ])
+        self.assertEqual(calls[-1][1]["headers"]["x-admin-auth"], "admin-secret")
+        self.assertEqual(calls[-1][1]["headers"]["x-custom-auth"], "site-secret")
+
     def test_email_cloudflare_direct_create_with_custom_auth_does_not_need_domains(self):
         name, ok, detail = connectivity.check_email_api(
             "cloudflare",

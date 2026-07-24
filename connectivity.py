@@ -69,6 +69,24 @@ def check_email_api(provider: str, config: dict, http_get: Callable, http_post: 
             custom_auth = str(config.get("cloudflare_custom_auth", "") or "")
             headers = cloudflare_provider.build_headers(api_key, auth_mode, custom_auth)
             params = cloudflare_provider.apply_auth_params({}, api_key, auth_mode)
+            accounts_path = str(
+                config.get("cloudflare_path_accounts", "/api/new_address")
+                or "/api/new_address"
+            ).rstrip("/").lower()
+            if accounts_path == "/admin/new_address":
+                last_status = None
+                for health_path in ("/health_check", "/open_api/settings"):
+                    resp = http_get(
+                        f"{base}{health_path}", headers=headers, params=params, timeout=10
+                    )
+                    last_status = resp.status_code
+                    if resp.status_code < 400:
+                        return "email-api", True, (
+                            f"Cloudflare admin reachable {health_path} HTTP {resp.status_code}"
+                        )
+                return "email-api", False, (
+                    f"Cloudflare admin health check failed HTTP {last_status}"
+                )
             resp = http_get(url, headers=headers, params=params, timeout=10)
             if resp.status_code >= 400:
                 accounts_path = str(

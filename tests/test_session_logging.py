@@ -55,6 +55,20 @@ class SessionLoggingTests(unittest.TestCase):
             with open(path, encoding="utf-8") as log_file:
                 self.assertEqual(set(log_file.read().splitlines()), expected)
 
+    def test_redacts_credentials_before_persisting(self):
+        with tempfile.TemporaryDirectory() as log_dir:
+            path = app.initialize_session_log(log_dir=log_dir)
+            app.append_session_log(
+                "x-admin-auth=admin-secret Authorization: Bearer address-jwt x-custom-auth=site-secret"
+            )
+
+            with open(path, encoding="utf-8") as log_file:
+                content = log_file.read()
+            self.assertNotIn("admin-secret", content)
+            self.assertNotIn("address-jwt", content)
+            self.assertNotIn("site-secret", content)
+            self.assertIn("<redacted>", content)
+
 
 if __name__ == "__main__":
     unittest.main()

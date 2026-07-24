@@ -73,7 +73,7 @@ class CloudflareAdminCreateTests(unittest.TestCase):
         self.assertEqual(captured["json"], {
             "name": "adminuser",
             "domain": "vitassk.com",
-            "enablePrefix": True,
+            "enablePrefix": False,
         })
         self.assertEqual(captured["headers"]["Content-Type"], "application/json")
         self.assertEqual(captured["headers"]["x-admin-auth"], "admin-secret")
@@ -105,7 +105,7 @@ class CloudflareAdminCreateTests(unittest.TestCase):
         self.assertEqual(captured["json"], {
             "name": "adminuser",
             "domain": "vitassk.com",
-            "enablePrefix": True,
+            "enablePrefix": False,
             "enableRandomSubdomain": True,
         })
 
@@ -169,9 +169,10 @@ class CloudflareAdminCreateTests(unittest.TestCase):
                 "https://temp-mail.ikun.day",
                 auth_mode="x-admin-auth",
                 api_key="admin-secret",
-                create_path="/admin/new_address",
-                domain="vitassk.com",
-                name="debuguser",
+            create_path="/admin/new_address",
+            domain="vitassk.com",
+            name="debuguser",
+            custom_auth="site-secret",
             )
 
         self.assertEqual(address, "debuguser@vitassk.com")
@@ -180,10 +181,11 @@ class CloudflareAdminCreateTests(unittest.TestCase):
         self.assertEqual(captured["json"], {
             "name": "debuguser",
             "domain": "vitassk.com",
-            "enablePrefix": True,
+            "enablePrefix": False,
         })
         self.assertEqual(captured["headers"]["Content-Type"], "application/json")
         self.assertEqual(captured["headers"]["x-admin-auth"], "admin-secret")
+        self.assertEqual(captured["headers"]["x-custom-auth"], "site-secret")
 
     def test_gui_loads_cloudflare_default_domain_from_config(self):
         app.config["defaultDomains"] = "mail.example.com"
